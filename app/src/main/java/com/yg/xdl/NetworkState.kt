@@ -75,8 +75,15 @@ object NetWatch {
             Status.UNREACHABLE -> "不可达"
         }
 
-    fun start(ctx: Context) {
-        if (cm != null) return
+    /** 解析成功说明 X 接口当前可达，避免开机探测过早失败后一直显示“不可达” */
+    fun noteReachable() {
+        apiReachable = true
+        apiMillis = 0
+        lastError = null
+        checkedAt = System.currentTimeMillis()
+    }
+
+    fun start(ctx: Context) {        if (cm != null) return
         val c = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
         cm = c
         refreshFromActive()
@@ -86,6 +93,7 @@ object NetWatch {
                 validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
                 onWifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
                 vpnActive = caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+                DownloadCenter.onNetworkChanged()
             }
 
             override fun onLost(network: Network) {
@@ -93,6 +101,7 @@ object NetWatch {
                 validated = false
                 onWifi = false
                 vpnActive = false
+                DownloadCenter.onNetworkChanged()
             }
 
             override fun onUnavailable() {
@@ -121,6 +130,7 @@ object NetWatch {
             val p = c.defaultProxy
             if (p == null || p == Proxy.NO_PROXY) null else p.toString()
         }.getOrNull()
+        DownloadCenter.onNetworkChanged()
     }
 
     suspend fun probe() {

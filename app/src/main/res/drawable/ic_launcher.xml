@@ -1,16 +1,24 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 设置页展示用的静态版本：黑底圆角 + 白 X -->
+<!-- 静态展示版新图标：深底圆角 + 蓝色发光圆环 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
     <path
-        android:fillColor="#FF0F1419"
-        android:pathData="M22,10h64a12,12 0 0 1 12,12v64a12,12 0 0 1 -12,12H22a12,12 0 0 1 -12,-12V22a12,12 0 0 1 12,-12z" />
+        android:fillColor="#FF1B1F22"
+        android:pathData="M22,8h64a14,14 0 0 1 14,14v64a14,14 0 0 1 -14,14H22a14,14 0 0 1 -14,-14V22a14,14 0 0 1 14,-14z" />
     <path
-        android:strokeColor="#FFFFFFFF"
-        android:strokeWidth="13"
+        android:strokeColor="#FF4DA6FF"
+        android:strokeWidth="11"
         android:strokeLineCap="round"
-        android:pathData="M31,31 L77,77 M77,31 L31,77" />
+        android:pathData="M54,26 a28,28 0 1 0 0.01,0" />
+    <path
+        android:strokeColor="#FF3482FF"
+        android:strokeWidth="2.5"
+        android:pathData="M54,33 a21,21 0 1 0 0.01,0" />
+    <path
+        android:strokeColor="#FF6FB8FF"
+        android:strokeWidth="1.5"
+        android:pathData="M54,39 a15,15 0 1 0 0.01,0" />
 </vector>

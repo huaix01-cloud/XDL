@@ -39,11 +39,17 @@ object XParser {
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) " +
             "Chrome/126.0.0.0 Mobile Safari/537.36"
 
-    private const val FX_STATUS = "https://api.fxtwitter.com/2/status/"
+    private const val FX_STATUS_V2 = "https://api.fxtwitter.com/2/status/"
+    private const val FX_STATUS_V1 = "https://api.fxtwitter.com/status/"
     private const val VX_STATUS = "https://api.vxtwitter.com/i/status/"
 
+    /**
+     * X / Twitter 推文链接识别（大小写不敏感，可无协议头）：
+     *  x.com/xxx/status/123、twitter.com/xxx/status/123、x.com/i/web/status/123、
+     *  mobile.twitter.com/...、fxtwitter / vxtwitter / fixupx 镜像链接、.../photo/1 等后缀
+     */
     private val TWEET_URL = Regex(
-        """https?://(?:www\.|mobile\.)?(?:x|twitter)\.com/([A-Za-z0-9_]{1,20})/status(?:es)?/(\d+)""",
+        """(?:https?://)?(?:www\.|mobile\.|m\.)?(?:x|twitter|fxtwitter|vxtwitter|fixupx|twittpr)\.com/((?:i/web|[A-Za-z0-9_]{1,20})/)status(?:es)?/(\d{1,25})""",
         RegexOption.IGNORE_CASE
     )
     private val ONLY_ID = Regex("""^\d{15,25}$""")
@@ -53,20 +59,28 @@ object XParser {
 
     // ---------------------------------------------------------------- 链接处理
 
-    /** 从任意分享文本里找出 X 推文链接 */
-    fun findTweetUrl(text: String): String? {
-        val m = TWEET_URL.find(text) ?: return null
-        return "https://x.com/${m.groupValues[1]}/status/${m.groupValues[2]}"
+    /** 这段文本看起来是不是 X 链接 / 短链 / 纯推文 ID（不联网） */
+    fun looksLikeX(text: String): Boolean {
+        val t = text.trim()
+        return TWEET_URL.containsMatchIn(t) || TCO.containsMatchIn(t) || ONLY_ID.matches(t)
     }
 
-    /** 抽出推文 ID：支持完整链接、纯 ID、t.co 短链 */
+    /** 是否是 t.co 短链（不联网） */
+    fun isTcoLink(text: String): Boolean = TCO.containsMatchIn(text)
+
+    /** 从任意分享文本里找出 X 推文链接，输出规范的 x.com 链接 */
+    fun findTweetUrl(text: String): String? {
+        val m = TWEET_URL.find(text) ?: return null
+        val user = m.groupValues[1].trimEnd('/').let { if (it.equals("i/web", true)) "i" else it }
+        return "https://x.com/$user/status/${m.groupValues[2]}"
+    }
+
+    /** 抽出推文 ID：支持完整链接（含 /i/web/status/、photo/1 后缀、镜像站）、纯 ID、t.co 短链 */
     fun extractId(raw: String): String {
         val text = raw.trim()
         if (text.isEmpty()) throw ParseException("先粘贴一条推文链接")
 
-        findTweetUrl(text)?.let { u ->
-            TWEET_URL.find(u)?.let { return it.groupValues[2] }
-        }
+        TWEET_URL.find(text)?.let { return it.groupValues[2] }
         if (ONLY_ID.matches(text)) return text
 
         TCO.find(text)?.let { tco ->
@@ -79,8 +93,9 @@ object XParser {
             CANONICAL.find(body)?.let { m ->
                 TWEET_URL.find(m.groupValues[1])?.let { return it.groupValues[2] }
             }
+            throw ParseException("t.co 短链没跳转到推文（可能已失效），请直接从 X 复制帖子链接")
         }
-        throw ParseException("没找到推文链接（要形如 x.com/xxx/status/123456）")
+        throw ParseException("没找到推文链接（要形如 x.com/xxx/status/123456 或 x.com/i/web/status/123456）")
     }
 
     // ---------------------------------------------------------------- 网络
@@ -120,7 +135,9 @@ object XParser {
                 }
                 conn.disconnect()
                 Log.w("HTTP", "GET $current -> $code (跳转${hops}次) ${err.take(120)}")
-                throw ParseException("HTTP $code ${err.take(120)}")
+                if (code == 404) throw ParseException("推文不存在或已删除（404）")
+                if (code == 401 || code == 403) throw ParseException("推文受限或无权限访问（$code）")
+                throw ParseException("HTTP $code")
             }
             val body = conn.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }
             conn.disconnect()
@@ -137,79 +154,144 @@ object XParser {
 
     // ---------------------------------------------------------------- 解析
 
-    /** 解析一条推文；fxtwitter 为主，vxtwitter 兜底。quality 决定视频选哪档 mp4 */
+    /**
+     * 解析一条推文：FxTwitter v2 → FxTwitter v1 → vxTwitter 依次兜底。
+     * quality 只影响视频选哪档 mp4；图片一律取 name=orig 原图。
+     */
     fun fetch(id: String, quality: Quality = Quality.BEST): TweetResult {
         val errors = mutableListOf<String>()
         val t0 = System.currentTimeMillis()
+
+        // 1) fxtwitter v2（主）
         try {
-            val r = parseFx(httpGet(FX_STATUS + id), quality)
-            Log.i(
-                "Parse",
-                "id=$id fxtwitter 成功 画质=${quality.label} 媒体=${r.media.size} " +
-                    "种类=${r.media.joinToString(",") { it.kind }} 用时=${System.currentTimeMillis() - t0}ms"
-            )
+            val r = parseFx(httpGet(FX_STATUS_V2 + id), quality, v1 = false)
+            logOk(id, "fxtwitter-v2", quality, r, t0)
             return r
         } catch (e: Exception) {
-            errors += "fx: ${e.message}"
-            Log.w("Parse", "id=$id fxtwitter 失败: ${e.message}")
+            errors += "fx2: ${e.message}"
+            Log.w("Parse", "id=$id fxtwitter-v2 失败: ${e.message}")
         }
+
+        // 2) fxtwitter v1（接口字段更稳，v2 抖动/改版时兜底）
+        try {
+            val r = parseFx(httpGet(FX_STATUS_V1 + id), quality, v1 = true)
+            logOk(id, "fxtwitter-v1", quality, r, t0)
+            return r
+        } catch (e: Exception) {
+            errors += "fx1: ${e.message}"
+            Log.w("Parse", "id=$id fxtwitter-v1 失败: ${e.message}")
+        }
+
+        // 3) vxtwitter（部分网络可用）
         try {
             val r = parseVx(httpGet(VX_STATUS + id))
-            Log.i("Parse", "id=$id vxtwitter 兜底成功 媒体=${r.media.size}")
+            logOk(id, "vxtwitter", quality, r, t0)
             return r
         } catch (e: Exception) {
             errors += "vx: ${e.message}"
-            Log.e("Parse", "id=$id 两个解析源都失败 -> ${errors.joinToString(" | ")}")
+            Log.w("Parse", "id=$id vxtwitter 失败: ${e.message}")
         }
-        throw ParseException("解析失败 → " + errors.joinToString(" | "))
+
+        Log.e("Parse", "id=$id 所有解析源都失败 -> ${errors.joinToString(" | ")}")
+        throw ParseException("解析失败（请检查网络或代理；${errors.firstOrNull() ?: "接口无响应"}）")
     }
 
-    private fun parseFx(body: String, quality: Quality): TweetResult {
+    private fun logOk(id: String, src: String, quality: Quality, r: TweetResult, t0: Long) {
+        Log.i(
+            "Parse",
+            "id=$id $src 成功 画质=${quality.label} 媒体=${r.media.size} " +
+                "种类=${r.media.joinToString(",") { it.kind }} 用时=${System.currentTimeMillis() - t0}ms"
+        )
+    }
+
+    /** 兼容 fxtwitter v2（status 字段）与 v1（tweet 字段，带 code=200） */
+    private fun parseFx(body: String, quality: Quality, v1: Boolean): TweetResult {
         val root = JSONObject(body)
-        val code = root.optInt("code", 0)
-        if (code != 200) throw ParseException("接口 code=$code")
-        val st = root.optJSONObject("status") ?: throw ParseException("缺少 status")
+        val st: JSONObject
+        if (v1) {
+            val code = root.optInt("code", 0)
+            if (code != 200) {
+                throw ParseException("code=$code ${root.optString("message").take(40)}".trim())
+            }
+            st = root.optJSONObject("tweet") ?: root.optJSONObject("status")
+                ?: throw ParseException("缺少 tweet")
+        } else {
+            // v2 正常带 code=200；个别镜像/缓存响应没有 code，按存在才校验处理
+            if (root.has("code") && root.optInt("code", 200) != 200) {
+                throw ParseException("code=${root.optInt("code")} ${root.optString("message").take(40)}".trim())
+            }
+            st = root.optJSONObject("status") ?: root.optJSONObject("tweet")
+                ?: throw ParseException("缺少 status")
+        }
         val author = st.optJSONObject("author")
+        val urlInResult = st.optString("url")
 
         val items = mutableListOf<MediaItem>()
-        val arr = st.optJSONObject("media")?.optJSONArray("all")
-        if (arr != null) {
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                val type = o.optString("type", "photo")
-                var url = o.optString("url")
-                if (url.isBlank()) continue
-                val thumb = o.optString("thumbnail_url").ifBlank { null }
-                val w = o.optInt("width")
-                val h = o.optInt("height")
-                val dur = (o.optDouble("duration", 0.0) * 1000).toLong()
+        appendMedia(items, st.optJSONObject("media"), quality)
 
-                if (type == "video" || type == "gif") {
-                    items += MediaItem(type, pickMp4(o, quality), thumb, w, h, dur)
-                } else {
-                    items += MediaItem("photo", origPhoto(url), thumb, w, h, 0)
-                }
-            }
+        // 主推没有媒体时，尝试取引用推文（quote）里的媒体
+        if (items.isEmpty()) {
+            val quote = st.optJSONObject("quote")
+                ?: root.optJSONObject("quote")
+                ?: st.optJSONObject("quoted_status")
+            appendMedia(items, quote?.optJSONObject("media"), quality)
         }
 
+        val deduped = items.distinctBy { it.url }
+        var handle = author?.optString("screen_name").orEmpty()
+        if (handle.isBlank()) {
+            handle = Regex("""(?:x|twitter)\.com/([A-Za-z0-9_]{1,20})/status""")
+                .find(urlInResult)?.groupValues?.get(1).orEmpty()
+        }
+        val name = author?.optString("name").orEmpty().ifBlank { handle }
         return TweetResult(
-            id = st.optString("id"),
-            authorName = author?.optString("name").orEmpty(),
-            handle = author?.optString("screen_name").orEmpty(),
+            id = st.optString("id").ifBlank { Regex("""/status(?:es)?/(\d+)""").find(urlInResult)?.groupValues?.get(1).orEmpty() },
+            authorName = name,
+            handle = handle.ifBlank { "unknown" },
             avatar = author?.optString("avatar_url")?.ifBlank { null },
             text = st.optString("text").orEmpty(),
             date = st.optString("created_at").orEmpty(),
-            media = items
+            media = deduped
         )
+    }
+
+    /** 解析 media.all（v2/v1 同构） */
+    private fun appendMedia(out: MutableList<MediaItem>, media: JSONObject?, quality: Quality) {
+        if (media == null) return
+        val arr = media.optJSONArray("all")
+            ?: media.optJSONArray("videos")?.let { v ->
+                // 兼容只有 videos/photos 的极老响应：用 photos 兜底，videos 单独拼
+                media.optJSONArray("photos") ?: v
+            }
+        if (arr == null) return
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val type = o.optString("type", "photo").lowercase()
+            val rawUrl = o.optString("url")
+            if (rawUrl.isBlank()) continue
+            val thumb = o.optString("thumbnail_url").ifBlank { null }
+            val w = o.optInt("width")
+            val h = o.optInt("height")
+            val dur = (o.optDouble("duration", 0.0) * 1000).toLong()
+            when (type) {
+                "video", "gif" -> {
+                    val mp4 = pickMp4(o, quality)
+                    if (mp4.isNotBlank()) {
+                        out += MediaItem(if (type == "gif") "gif" else "video", mp4, thumb, w, h, dur)
+                    }
+                }
+                else -> out += MediaItem("photo", origPhoto(rawUrl), thumb, w, h, 0)
+            }
+        }
     }
 
     /**
      * 从 formats[] 里挑一档 mp4：
      * 先按画质上限过滤（URL 里带 /1280x720/ 这种），再取码率最高的。
-     * BEST 的上限是 Int.MAX_VALUE，等于不设限。
+     * BEST 的上限是 Int.MAX_VALUE，等于不设限；没有可用的 mp4 时退回 url 字段。
      */
     private fun pickMp4(o: JSONObject, quality: Quality): String {
-        val fallback = o.optString("url")
+        val fallback = o.optString("url").let { if (it.contains(".m3u8", ignoreCase = true)) "" else it }
         val fmts = o.optJSONArray("formats") ?: return fallback
         var bestUrl = ""
         var bestBitrate = -1L
@@ -263,20 +345,21 @@ object XParser {
                 }
             }
         }
+        val handle = o.optString("user_screen_name")
         return TweetResult(
             id = o.optString("tweetID"),
-            authorName = o.optString("user_name"),
-            handle = o.optString("user_screen_name"),
+            authorName = o.optString("user_name").ifBlank { handle },
+            handle = handle.ifBlank { "unknown" },
             avatar = o.optString("user_profile_image_url").ifBlank { null },
             text = o.optString("text"),
             date = o.optString("date"),
-            media = items
+            media = items.distinctBy { it.url }
         )
     }
 
-    /** 图片统一取原图 */
+    /** 图片统一取原图（pbs.twimg.com 加 name=orig） */
     private fun origPhoto(u: String): String {
         val clean = u.substringBefore("?")
-        return "$clean?name=orig"
+        return if (clean.contains("pbs.twimg.com")) "$clean?name=orig" else clean
     }
 }

@@ -2,10 +2,14 @@
 
 自用 Android App。粘一条推文链接 → 解析 → 勾选 → 存进相册。无广告、无账号、无后端。
 
-**成品：`D:\scrapkit\xdl\dist\XDL-1.2.1.apk`（8.1 MB，minSdk 29 / Android 10+）**
+**成品：`D:\scrapkit\xdl\dist\XDL-1.5.0.apk`（8.2 MB，minSdk 29 / Android 10+）**
 
-> 1.2.1 按 V5 设计稿对齐布局；App 内不再配置代理，只做只读网络检测。
+> 1.5.0 起 UI 改为小米 HyperOS / Miuix 风格（圆润卡片、主题令牌、深色模式），新增类魅族悬浮球（置顶贴边、单击扇形菜单、拖拽吸附、点外部/自动收起）、仅 Wi-Fi 下载挂起、剪贴板链接提示、最近解析记录。
 > 源码在 `D:\scrapkit\xdl\`，接手开发先看 [交接文档.md](交接文档.md)。
+
+> 2026-12-30 更新：动效已回退到克制的 HyperOS 风格（去掉入场/视差/呼吸等夸张效果），悬浮球扇形收紧为 ±45°、半径 104dp；下载任务完成会发「下载完成」通知，多个任务自动合并为一条（点通知直达下载页）。截图见 `docs/94-compact-fan.png`、`docs/98-merged-notification.png`。
+
+> 2026-12-31 更新：悬浮球/扇形按 apx-android PR59 重做（48dp 半透明球 + 52dp 纯图标圆片、96dp 半径 / 44° 步进 / 弦长自适应、紧包围盒窗口，展开 160ms 径向滑出），去掉错峰/弹簧/过冲；首页/下载/设置整体按 HyperOS/Miuix 重排（胶囊底栏、分段标签、两列媒体网格）；X 解析重写（fxtwitter v2/v1/vx 兜底，支持 /i/web/status/、t.co、多图/视频/GIF/quote），修复 /i/web 正则与网络胶囊误报不可达。截图见 docs/104~docs/119。
 
 ---
 
@@ -22,9 +26,11 @@
 
 ---
 
-## 二、界面（1.2 按设计稿 V4 重做）
+## 二、界面（1.5.0 起为 HyperOS / Miuix 风格）
 
-五个屏幕，Material 3 Expressive 风格（紫调 + 大圆角 + 分层容器色）。
+三页（首页 / 下载 / 设置），自建 Miuix 令牌与组件层（参考 Miuix 官方、KernelSU、APatch）：纯色层级圆角卡片、折叠大标题、Miuix 底部导航栏、跟随系统的浅/深色与动态取色；另有置顶悬浮球。
+
+> 下文表格是 1.2 时期旧描述，仅作功能参考；1.5.0 实际界面见 `docs/65-150-miuix-home.png`、`66-150-miuix-settings.png`、`71-150-miuix-fan.png`、`75-150-miuix-tasks.png`、`76-150-miuix-dark-home.png`。
 
 | 屏幕 | 内容 |
 |---|---|

@@ -2,10 +2,7 @@ package com.yg.xdl
 
 /**
  * 按链接**自动识别**平台并分发解析。
- * 用户不需要手动选平台——粘什么链接就认什么。
- *
- * 目前支持：X（FxTwitter）、哔哩哔哩（官方网页接口）。
- * 抖音 / 快手：接口还在调研，明确报「不支持」而不是静默失败。
+ * 用户不需要手动选平台——粘什么链接就认什么。以 X（Twitter）为主，兼顾哔哩哔哩。
  */
 object Parser {
 
@@ -16,14 +13,17 @@ object Parser {
     fun detect(raw: String): Platform {
         val t = raw.trim()
         if (t.isEmpty()) throw ParseException("先粘贴一条链接")
+        val lower = t.lowercase()
         return when {
-            t.contains("bilibili.com") || t.contains("b23.tv") || BV_RE.containsMatchIn(t) ->
-                Platform.BILIBILI
-            t.contains("x.com") || t.contains("twitter.com") || t.contains("t.co") ||
-                X_ID_RE.matches(t) -> Platform.X
-            t.contains("douyin.com") || t.contains("iesdouyin.com") -> Platform.DOUYIN
-            t.contains("kuaishou.com") -> Platform.KUAISHOU
-            else -> throw ParseException("认不出这个链接（目前支持 X 和哔哩哔哩）")
+            lower.contains("bilibili.com") || lower.contains("b23.tv") -> Platform.BILIBILI
+            // X 链接 / t.co 短链 / 纯推文 ID 优先于其它特征（分享文案里可能混有其它字符）
+            XParser.looksLikeX(t) || lower.contains("x.com/") || lower.contains("twitter.com/") ||
+                lower.contains("fxtwitter.com/") || lower.contains("vxtwitter.com/") ||
+                lower.contains("fixupx.com/") || X_ID_RE.matches(t) -> Platform.X
+            BV_RE.containsMatchIn(t) -> Platform.BILIBILI
+            lower.contains("douyin.com") || lower.contains("iesdouyin.com") -> Platform.DOUYIN
+            lower.contains("kuaishou.com") -> Platform.KUAISHOU
+            else -> throw ParseException("认不出这个链接（目前支持 X（Twitter）和哔哩哔哩）")
         }
     }
 

@@ -62,6 +62,9 @@ object DownloadCenter {
         private set
     var running by mutableStateOf(false)
         private set
+    /** 1.5.0：开了「仅 Wi-Fi 下载」但当前不是 Wi-Fi，队列挂起等网络 */
+    var waitingWifi by mutableStateOf(false)
+        private set
 
     private var appCtx: Context? = null
     private var scope: CoroutineScope? = null
@@ -132,19 +135,53 @@ object DownloadCenter {
         DownloadNotifier.startService(ctx)
         job = s.launch {
             while (true) {
+                // 仅 Wi-Fi：当前不是 Wi-Fi 就把队列挂起，等连上 Wi-Fi 再自动继续
+                if (Settings.wifiOnly && !NetWatch.onWifi) {
+                    waitingWifi = true
+                    Log.i("Q", "仅 Wi-Fi 下载：当前非 Wi-Fi，挂起 ${tasks.count { it.status == TaskStatus.QUEUED }} 个任务")
+                    break
+                }
+                waitingWifi = false
                 val batch = tasks.filter { it.status == TaskStatus.QUEUED }
                 if (batch.isEmpty()) break
                 val sem = Semaphore(Settings.maxConcurrent.coerceIn(1, 4))
                 batch.map { t -> async { sem.withPermit { runOne(ctx, t) } } }.awaitAll()
             }
             running = false
-            DownloadNotifier.finish(ctx, tasks)
-            Log.i("Q", "队列结束 成功=$doneCount 失败=$failedCount")
+            if (waitingWifi) {
+                // 仅 Wi-Fi 挂起：只收起进度通知，不发完成提醒
+                DownloadNotifier.finish(ctx, tasks)
+            } else {
+                DownloadNotifier.finish(ctx, tasks)
+                Log.i("Q", "队列结束 成功=$doneCount 失败=$failedCount")
+            }
+        }
+    }
+
+    /** 网络变化（NetWatch 回调）：连上 Wi-Fi 后自动把挂起的队列续上 */
+    fun onNetworkChanged() {
+        if (waitingWifi && (!Settings.wifiOnly || NetWatch.onWifi)) {
+            waitingWifi = false
+            Log.i("Q", "网络条件满足，继续挂起的队列")
+            startIfIdle()
+        }
+    }
+
+    /** 设置里切换「仅 Wi-Fi」：关闭时立刻放行挂起的队列 */
+    fun onWifiConstraintChanged() {
+        if (!Settings.wifiOnly && waitingWifi) {
+            waitingWifi = false
+            Log.i("Q", "已关闭仅 Wi-Fi，继续挂起的队列")
+            startIfIdle()
         }
     }
 
     private suspend fun runOne(ctx: Context, t: DownloadTask) {
         if (t.status != TaskStatus.QUEUED) return
+        if (Settings.wifiOnly && !NetWatch.onWifi) {
+            waitingWifi = true
+            return
+        }
         t.status = TaskStatus.RUNNING
         t.error = null
         t.progress = 0f
@@ -190,6 +227,8 @@ object DownloadCenter {
             t.speed = 0
             t.status = TaskStatus.DONE
             DownloadNotifier.tick(ctx, tasks)
+            // 单任务完成即写入「下载完成」合并通知（多任务会自动合并为一条）
+            DownloadNotifier.notifyTaskDone(ctx, t)
         } catch (e: Exception) {
             if (t.cancelled) {
                 tasks.remove(t)
